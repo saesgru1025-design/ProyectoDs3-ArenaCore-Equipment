@@ -1,0 +1,379 @@
+openapi: 3.0.3
+info:
+  title: ArenaCore - Equipment Service API
+  version: 1.0.0
+  description: >
+    Microservicio de Implementos Deportivos de ArenaCore (GolFlow).
+    Gestiona catalogo de implementos, control de stock con bloqueo pesimista, kardex inmutable,
+    prestamos vinculados al UUID de sesion de cancha y devoluciones con reporte de danos o perdidas.
+servers:
+  - url: http://localhost:8082
+    description: Servidor local Docker Compose (equipment-service)
+
+tags:
+  - name: Implementos
+  - name: Inventario y Kardex
+  - name: Prestamos y Devoluciones
+  - name: Salud
+
+paths:
+  /actuator/health:
+    get:
+      tags: [Salud]
+      summary: Estado de salud del servicio y base db_equipment
+      responses:
+        "200":
+          description: Servicio saludable (UP)
+
+  /actuator/info:
+    get:
+      tags: [Salud]
+      summary: Informacion basica del servicio
+      responses:
+        "200":
+          description: Metadatos del servicio
+
+  /api/v1/implementos:
+    post:
+      tags: [Implementos]
+      summary: Crear implemento en catalogo y stock inicial (solo ROLE_ADMINISTRADOR)
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ImplementoCreateRequest"
+      responses:
+        "201":
+          description: Implemento registrado
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ImplementoResponse"
+        "409":
+          description: Codigo de implemento duplicado
+    get:
+      tags: [Implementos]
+      summary: Listar todo el catalogo de implementos
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Listado completo de implementos
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ImplementoResponse"
+
+  /api/v1/implementos/disponibles:
+    get:
+      tags: [Implementos]
+      summary: Listar implementos activos con stock disponible > 0
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Implementos disponibles en bodega
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ImplementoResponse"
+
+  /api/v1/inventario/{implementoId}/ajustar:
+    post:
+      tags: [Inventario y Kardex]
+      summary: Ajustar inventario (solo ROLE_ADMINISTRADOR)
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: implementoId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AjusteStockRequest"
+      responses:
+        "200":
+          description: Stock ajustado y movimiento registrado en kardex
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ImplementoResponse"
+        "409":
+          description: Stock insuficiente para ajuste
+
+  /api/v1/inventario/{implementoId}/kardex:
+    get:
+      tags: [Inventario y Kardex]
+      summary: Consultar kardex de movimientos de un implemento
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: implementoId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Historial inmutable de movimientos
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/MovimientoInventarioResponse"
+
+  /api/v1/prestamos:
+    post:
+      tags: [Prestamos y Devoluciones]
+      summary: Registrar prestamo de implementos ligado a sesion de cancha activa
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RegistrarPrestamoRequest"
+      responses:
+        "201":
+          description: Prestamo registrado y stock descontado
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PrestamoResponse"
+        "404":
+          description: Sesion de juego o implemento no encontrado
+        "409":
+          description: Sesion inactiva o stock insuficiente
+        "422":
+          description: Idempotency-Key reutilizada con payload diferente
+
+  /api/v1/prestamos/sesion/{sesionId}:
+    get:
+      tags: [Prestamos y Devoluciones]
+      summary: Listar prestamos asociados a una sesion de juego
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: sesionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Listado de prestamos de la sesion
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/PrestamoResponse"
+
+  /api/v1/prestamos/{id}/devolver:
+    post:
+      tags: [Prestamos y Devoluciones]
+      summary: Registrar devolucion de implementos (buenos, danados o perdidos)
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RegistrarDevolucionRequest"
+      responses:
+        "200":
+          description: Devolucion registrada (DEVUELTO o DEVUELTO_CON_NOVEDAD)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PrestamoResponse"
+        "400":
+          description: La suma de buenas + danadas + perdidas no coincide con lo entregado
+        "409":
+          description: El prestamo ya fue devuelto
+
+  /internal/v1/prestamos/sesion/{sesionId}/cargos:
+    get:
+      tags: [Prestamos y Devoluciones]
+      summary: Resumen interno de alquileres y danos para liquidacion (solo SERVICE_INTERNAL)
+      security:
+        - ServiceInternalAuth: []
+      parameters:
+        - name: sesionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Cargos consolidados de implementos para la sesion
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CargosSesionResponse"
+        "403":
+          description: Acceso exclusivo para token tecnico SERVICE_INTERNAL
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    ServiceInternalAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  schemas:
+    ImplementoCreateRequest:
+      type: object
+      required: [categoriaCodigo, codigo, nombre, stockInicial, codigoTarifa]
+      properties:
+        categoriaCodigo: { type: string, example: BALONES }
+        codigo: { type: string, example: BALON_FUTSAL_4 }
+        nombre: { type: string }
+        stockInicial: { type: integer, minimum: 0 }
+        codigoTarifa: { type: string, example: TAR_BALON_PRO_5 }
+    ImplementoResponse:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        categoriaId: { type: string, format: uuid }
+        categoriaCodigo: { type: string }
+        codigo: { type: string }
+        nombre: { type: string }
+        stockTotal: { type: integer }
+        stockDisponible: { type: integer }
+        stockMantenimiento: { type: integer }
+        codigoTarifa: { type: string }
+        activo: { type: boolean }
+    AjusteStockRequest:
+      type: object
+      required: [tipoMovimiento, cantidad, observacion]
+      properties:
+        tipoMovimiento: { type: string, enum: [ENTRADA, COMPRA, BAJA_DETERIORO, REINGRESO_MANTENIMIENTO] }
+        cantidad: { type: integer, minimum: 1 }
+        observacion: { type: string }
+    MovimientoInventarioResponse:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        implementoId: { type: string, format: uuid }
+        prestamoId: { type: string, format: uuid, nullable: true }
+        tipoMovimiento: { type: string }
+        cantidad: { type: integer }
+        stockAnterior: { type: integer }
+        stockNuevo: { type: integer }
+        usuarioId: { type: string, format: uuid }
+        observacion: { type: string }
+        creadoEn: { type: string, format: date-time }
+    ItemPrestamoRequest:
+      type: object
+      required: [implementoId, cantidad]
+      properties:
+        implementoId: { type: string, format: uuid }
+        cantidad: { type: integer, minimum: 1 }
+    RegistrarPrestamoRequest:
+      type: object
+      required: [sesionJuegoId, items]
+      properties:
+        sesionJuegoId: { type: string, format: uuid }
+        observaciones: { type: string }
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ItemPrestamoRequest"
+    DetallePrestamoResponse:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        implementoId: { type: string, format: uuid }
+        implementoNombre: { type: string }
+        codigoTarifa: { type: string }
+        cantidadEntregada: { type: integer }
+        cantidadDevuelta: { type: integer }
+        cantidadDanada: { type: integer }
+        cantidadPerdida: { type: integer }
+        estadoRetorno: { type: string }
+        observacionNovedad: { type: string, nullable: true }
+    PrestamoResponse:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        sesionJuegoId: { type: string, format: uuid }
+        operadorId: { type: string, format: uuid }
+        estado: { type: string, enum: [ACTIVO, DEVUELTO, DEVUELTO_CON_NOVEDAD] }
+        observaciones: { type: string, nullable: true }
+        fechaPrestamo: { type: string, format: date-time }
+        fechaDevolucion: { type: string, format: date-time, nullable: true }
+        detalles:
+          type: array
+          items:
+            $ref: "#/components/schemas/DetallePrestamoResponse"
+    ItemDevolucionRequest:
+      type: object
+      required: [detallePrestamoId, cantidadDevueltaBuena, cantidadDanada, cantidadPerdida]
+      properties:
+        detallePrestamoId: { type: string, format: uuid }
+        cantidadDevueltaBuena: { type: integer, minimum: 0 }
+        cantidadDanada: { type: integer, minimum: 0 }
+        cantidadPerdida: { type: integer, minimum: 0 }
+        observacionNovedad: { type: string }
+    RegistrarDevolucionRequest:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ItemDevolucionRequest"
+    CargoImplementoResumen:
+      type: object
+      properties:
+        codigoTarifa: { type: string }
+        nombreImplemento: { type: string }
+        cantidadPrestada: { type: integer }
+        cantidadDanada: { type: integer }
+        cantidadPerdida: { type: integer }
+    CargosSesionResponse:
+      type: object
+      properties:
+        sesionJuegoId: { type: string, format: uuid }
+        tienePrestamosActivos: { type: boolean }
+        cargos:
+          type: array
+          items:
+            $ref: "#/components/schemas/CargoImplementoResumen"
