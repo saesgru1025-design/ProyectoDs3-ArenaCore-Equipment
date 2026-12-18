@@ -32,12 +32,12 @@ public class CourtsInternalClient {
 
     public void validarSesionActiva(UUID sesionJuegoId) {
         try {
-            String token = serviceTokenClient.getServiceToken();
-            SesionJuegoEstadoResponse sesion = courtsRestClient.get()
-                    .uri("/internal/v1/sesiones-juego/{id}", sesionJuegoId)
-                    .headers(h -> h.setBearerAuth(token))
-                    .retrieve()
-                    .body(SesionJuegoEstadoResponse.class);
+            SesionJuegoEstadoResponse sesion = serviceTokenClient.executeWithToken(token ->
+                    courtsRestClient.get()
+                            .uri("/internal/v1/sesiones-juego/{id}", sesionJuegoId)
+                            .headers(h -> h.setBearerAuth(token))
+                            .retrieve()
+                            .body(SesionJuegoEstadoResponse.class));
             if (sesion == null) {
                 throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Respuesta vacía desde Courts Service");
             }
